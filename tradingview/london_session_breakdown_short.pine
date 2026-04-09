@@ -163,7 +163,7 @@ if extendLines and boxReady and not na(lonLeft) and not na(lonRight)
 
 plotshape(fire, title="Short", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small)
 plot(fire ? lowStop : na, "Stop (below breakdown low)", color=color.new(color.red, 0), style=plot.style_linebr, linewidth=2)
-plot(fire ? tpPrice : na, "Take profit (" + str.tostring(rr) + "R)", color=color.new(color.lime, 0), style=plot.style_linebr, linewidth=2)
+plot(fire ? tpPrice : na, "Take profit (R multiple)", color=color.new(color.lime, 0), style=plot.style_linebr, linewidth=2)
 plot(fire and showMirrorLine and mirrorStopForBacktest ? mirrorStop : na, "Mirrored SL (backtest)", color=color.new(color.gray, 40), style=plot.style_linebr, linewidth=1)
 
 if fire
