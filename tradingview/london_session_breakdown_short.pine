@@ -1,0 +1,172 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// London session (5m) box → optional full break above high → full break below low → short, 2:1 R:R
+//
+// Chart stop is below the breakdown candle. Pine shorts require a buy stop above entry; optional
+// mirrored stop at entry + R matches 2:1 vs the distance from entry to the low stop.
+
+//@version=5
+strategy("London 5m Box — Sweep → Breakdown Short [2:1]", overlay=true, process_orders_on_close=false, max_boxes_count=500, max_lines_count=500, max_labels_count=500, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.03)
+
+// ——— Inputs ———
+grpSes = "London session (5m high / low)"
+londonSession = input.session("0800-1600", "Session hours", group=grpSes, tooltip="High/low of this window are taken from the 5-minute series (timezone below).")
+sessionTZ = input.string("Europe/London", "Session timezone", options=["Exchange", "UTC", "GMT", "America/New_York", "Europe/London"], group=grpSes)
+
+grpSig = "Signal logic"
+requireSweepBeforeBreak = input.bool(true, "Require full break above box high first", group=grpSig, tooltip="If ON: a bar must be fully above the session high, then a later bar fully below the session low. If OFF: only the breakdown below the low is required.")
+entryOn = input.string("Breakdown close", "Entry timing", options=["Breakdown close", "Next open"], group=grpSig)
+
+grpRisk = "Risk"
+slBufferTicks = input.int(2, "Stop buffer beyond breakdown low (ticks)", minval=0, group=grpRisk, tooltip="Chart stop line = breakdown low − buffer.")
+rr = input.float(2.0, "Take profit (R multiple vs risk to low-stop)", minval=0.25, step=0.25, group=grpRisk)
+oneTradePerDay = input.bool(true, "Only one short per day", group=grpRisk)
+mirrorStopForBacktest = input.bool(true, "Mirrored stop above entry for strategy exits", group=grpRisk, tooltip="Pine requires stop > entry for shorts. Risk R = entry − lowStop; mirrored exit stop = entry + R.")
+
+grpVis = "Display"
+showBox = input.bool(true, "Draw London box", group=grpVis)
+showMirrorLine = input.bool(false, "Show mirrored backtest stop (above entry)", group=grpVis)
+extendLines = input.bool(true, "Extend session high/low lines after session", group=grpVis)
+lineExtendBars = input.int(96, "Line extend (bars)", minval=10, group=grpVis)
+
+// ——— Timezone ———
+tz =
+     sessionTZ == "Exchange" ? syminfo.timezone :
+     sessionTZ == "UTC" ? "UTC" :
+     sessionTZ == "GMT" ? "GMT" :
+     sessionTZ == "America/New_York" ? "America/New_York" :
+     sessionTZ == "Europe/London" ? "Europe/London" :
+     syminfo.timezone
+
+// ——— 5m: London session range ———
+inLondon5m() =>
+    not na(time("5", londonSession, tz))
+
+f_london_range() =>
+    var float hi = na
+    var float lo = na
+    var int left = na
+    var int right = na
+    var int curDay = na
+    var bool wasIn = false
+
+    dayMs = time("D")
+    newDay = na(curDay) or dayMs != curDay
+    if newDay
+        hi := na
+        lo := na
+        left := na
+        right := na
+        wasIn := false
+        curDay := dayMs
+
+    inside = inLondon5m()
+    if inside
+        if not wasIn
+            left := time
+            wasIn := true
+        right := time
+        hi := na(hi) ? high : math.max(hi, high)
+        lo := na(lo) ? low : math.min(lo, low)
+    else
+        wasIn := false
+
+    [hi, lo, left, right, newDay]
+
+[lonHi, lonLo, lonLeft, lonRight, newDayFlag] = request.security(syminfo.tickerid, "5", f_london_range(), lookahead=barmerge.lookahead_off)
+
+boxReady = not na(lonHi) and not na(lonLo) and not na(lonLeft) and lonHi > lonLo
+
+fullBreakAbove = boxReady and low > lonHi
+fullBreakBelow = boxReady and high < lonLo
+
+// ——— State ———
+var bool sweptHigh = false
+var bool traded = false
+var bool pendingNext = false
+var float pendingBrkLow = na
+var int brkBar = na
+
+var box sessionBox = na
+var line hiLn = na
+var line loLn = na
+
+if newDayFlag
+    sweptHigh := false
+    traded := false
+    pendingNext := false
+    pendingBrkLow := na
+    brkBar := na
+
+if requireSweepBeforeBreak and fullBreakAbove
+    sweptHigh := true
+
+longSetup = requireSweepBeforeBreak ? sweptHigh : true
+
+breakdownEligible = boxReady and longSetup and fullBreakBelow and (not oneTradePerDay or not traded)
+
+// Queue “next open” on the breakdown bar
+if breakdownEligible and entryOn == "Next open" and not traded and not pendingNext
+    pendingNext := true
+    pendingBrkLow := low
+    brkBar := bar_index
+
+enterClose = breakdownEligible and entryOn == "Breakdown close" and barstate.isconfirmed
+enterNextOpen = pendingNext and not na(brkBar) and bar_index == brkBar + 1
+
+entryPrice = enterNextOpen ? open : close
+brkLowForRisk = enterNextOpen ? pendingBrkLow : low
+
+lowStop = brkLowForRisk - slBufferTicks * syminfo.mintick
+riskToLow = entryPrice - lowStop
+tpPrice = entryPrice - rr * riskToLow
+mirrorStop = entryPrice + riskToLow
+
+validGeom = riskToLow > 0 and tpPrice < entryPrice
+fire = (enterClose or enterNextOpen) and validGeom and not traded
+
+if enterClose or enterNextOpen
+    traded := true
+    pendingNext := false
+    pendingBrkLow := na
+    brkBar := na
+
+if fire
+    strategy.entry("Short", strategy.short)
+    if mirrorStopForBacktest
+        strategy.exit("X", "Short", stop=mirrorStop, limit=tpPrice)
+    else
+        strategy.exit("X", "Short", limit=tpPrice)
+
+// ——— Box ———
+if showBox
+    if boxReady and not na(lonRight)
+        if na(sessionBox)
+            sessionBox := box.new(lonLeft, lonHi, lonRight, lonLo, border_color=color.new(color.teal, 0), bgcolor=color.new(color.teal, 93), border_width=1)
+        else
+            box.set_lefttop(sessionBox, lonLeft, lonHi)
+            box.set_rightbottom(sessionBox, lonRight, lonLo)
+    else if not na(sessionBox)
+        box.delete(sessionBox)
+        sessionBox := na
+
+// ——— Extend H/L ———
+if extendLines and boxReady and not na(lonLeft) and not na(lonRight)
+    x2 = lonRight + lineExtendBars * timeframe.in_seconds() * 1000
+    if na(hiLn)
+        hiLn := line.new(lonLeft, lonHi, x2, lonHi, color=color.new(color.orange, 0), width=1, style=line.style_dashed)
+        loLn := line.new(lonLeft, lonLo, x2, lonLo, color=color.new(color.orange, 0), width=1, style=line.style_dashed)
+    else
+        line.set_xy1(hiLn, lonLeft, lonHi)
+        line.set_xy2(hiLn, x2, lonHi)
+        line.set_xy1(loLn, lonLeft, lonLo)
+        line.set_xy2(loLn, x2, lonLo)
+
+plotshape(fire, title="Short", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0), size=size.small)
+plot(fire ? lowStop : na, "Stop (below breakdown low)", color=color.new(color.red, 0), style=plot.style_linebr, linewidth=2)
+plot(fire ? tpPrice : na, "Take profit (" + str.tostring(rr) + "R)", color=color.new(color.lime, 0), style=plot.style_linebr, linewidth=2)
+plot(fire and showMirrorLine and mirrorStopForBacktest ? mirrorStop : na, "Mirrored SL (backtest)", color=color.new(color.gray, 40), style=plot.style_linebr, linewidth=1)
+
+if fire
+    label.new(bar_index, high, "SHORT\nEntry: " + str.tostring(entryPrice, format.mintick) + "\nLow stop: " + str.tostring(lowStop, format.mintick) + (mirrorStopForBacktest ? "\nMirror SL: " + str.tostring(mirrorStop, format.mintick) : "") + "\nTP: " + str.tostring(tpPrice, format.mintick), style=label.style_label_down, color=color.new(color.maroon, 10), textcolor=color.white, size=size.small)
+
+bgcolor(not na(time(timeframe.period, londonSession, tz)) ? color.new(color.blue, 97) : na)
