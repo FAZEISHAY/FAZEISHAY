@@ -141,7 +141,8 @@ if fire
 if showBox
     if boxReady and not na(lonRight)
         if na(sessionBox)
-            sessionBox := box.new(lonLeft, lonHi, lonRight, lonLo, border_color=color.new(color.teal, 0), bgcolor=color.new(color.teal, 93), border_width=1)
+            // Timestamps from `time` must use bar_time — otherwise huge values are treated as bar_index (RE10020).
+            sessionBox := box.new(lonLeft, lonHi, lonRight, lonLo, xloc=xloc.bar_time, border_color=color.new(color.teal, 0), bgcolor=color.new(color.teal, 93), border_width=1)
         else
             box.set_lefttop(sessionBox, lonLeft, lonHi)
             box.set_rightbottom(sessionBox, lonRight, lonLo)
@@ -153,8 +154,8 @@ if showBox
 if extendLines and boxReady and not na(lonLeft) and not na(lonRight)
     x2 = lonRight + lineExtendBars * timeframe.in_seconds() * 1000
     if na(hiLn)
-        hiLn := line.new(lonLeft, lonHi, x2, lonHi, color=color.new(color.orange, 0), width=1, style=line.style_dashed)
-        loLn := line.new(lonLeft, lonLo, x2, lonLo, color=color.new(color.orange, 0), width=1, style=line.style_dashed)
+        hiLn := line.new(lonLeft, lonHi, x2, lonHi, xloc=xloc.bar_time, color=color.new(color.orange, 0), width=1, style=line.style_dashed)
+        loLn := line.new(lonLeft, lonLo, x2, lonLo, xloc=xloc.bar_time, color=color.new(color.orange, 0), width=1, style=line.style_dashed)
     else
         line.set_xy1(hiLn, lonLeft, lonHi)
         line.set_xy2(hiLn, x2, lonHi)
